@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Offline TOTP 2FA Authenticator (WebCrypto RFC 6238)</title>
+  <meta name="description" content="Zero-dependency, browser-local TOTP 2FA authenticator built on WebCrypto HMAC-SHA1 (RFC 6238). Works completely offline with no network requests." />
+  <style>
+    :root { --bg:#090e1a; --card:#111827; --border:rgba(148,163,184,.22); --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; background:var(--bg); color:var(--text); min-height:100vh; padding:32px 16px 56px; line-height:1.6; }
+    a { color:var(--accent); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+    .wrap { max-width:740px; margin:0 auto; }
+    h1 { margin:0 0 8px; font-size:clamp(1.4rem,3vw,1.9rem); color:#fff; }
+    p.sub { margin:0 0 22px; color:#cbd5e1; font-size:.94rem; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:22px; margin-bottom:18px; }
+    label { display:block; font-weight:700; font-size:.88rem; margin-bottom:8px; }
+    input { width:100%; padding:12px 14px; border-radius:10px; border:1px solid rgba(148,163,184,.3); background:#070b14; color:#fff; font-size:.94rem; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; outline:none; }
+    input:focus { border-color:var(--accent); }
+    .hint { font-size:.8rem; color:var(--muted); margin-top:8px; }
+    .out { margin-top:16px; padding:18px; border-radius:12px; background:rgba(14,165,233,.1); border:1px solid rgba(56,189,248,.32); display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+    .code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:clamp(2rem,5vw,2.6rem); font-weight:800; letter-spacing:.16em; color:#fff; user-select:all; }
+    .btn { padding:9px 16px; border-radius:9px; border:none; cursor:pointer; font-weight:700; font-size:.88rem; background:#0284c7; color:#fff; }
+    .bar-bg { width:100%; height:5px; border-radius:999px; background:rgba(148,163,184,.2); overflow:hidden; margin-top:8px; }
+    .bar { height:100%; width:100%; background:#38bdf8; transition:width .4s linear; }
+    footer { margin-top:20px; font-size:.82rem; color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>Offline TOTP 2FA Authenticator</h1>
+    <p class="sub">Zero-dependency RFC 6238 TOTP generator using browser-native WebCrypto (<code>HMAC-SHA1</code>). All calculations stay on your device.</p>
+
+    <section class="card">
+      <label for="sec">Base32 Secret Key or <code>otpauth://</code> URI</label>
+      <input id="sec" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. JBSWY3DPEHPK3PXP or otpauth://totp/..." />
+      <div id="hint" class="hint">Supports Base32 secrets (spaces/dashes ignored), otpauth:// URIs, and delimited credential lines.</div>
+      <div class="out">
+        <div>
+          <div style="font-size:.82rem;color:#cbd5e1;">Current 6-digit code · expires in <strong id="rem">30</strong>s</div>
+          <div id="code" class="code">--- ---</div>
+        </div>
+        <button id="copy" class="btn" type="button">Copy Code</button>
+        <div class="bar-bg"><div id="bar" class="bar"></div></div>
+      </div>
+    </section>
+
+    <footer>
+      <div>MIT License · <a href="https://github.com/wushan8889-droid/offline-totp-2fa">Source Code</a></div>
+      <div>Hosted Demo: <a href="https://faith6.online/tools/2fa">faith6.online/tools/2fa</a></div>
+    </footer>
+  </main>
+  <script>
+  (function () {
+    const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    const inp = document.getElementById('sec');
+    const codeEl = document.getElementById('code');
+    const remEl = document.getElementById('rem');
+    const barEl = document.getElementById('bar');
+    const hintEl = document.getElementById('hint');
+    const copyBtn = document.getElementById('copy');
+    let rawCode = '';
+
+    function parseSecret(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (/^otpauth:\/\//i.test(s)) {
+        try {
+          const u = new URL(s);
+          return (u.searchParams.get('secret') || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+        } catch (_) {}
+      }
+      if (s.includes('----') || s.includes('|')) {
+        const parts = s.split(/----|\||\s+/).map(x => x.trim()).filter(Boolean);
+        const cand = parts
+          .filter(p => !p.includes('@') && !/^https?:\/\//i.test(p))
+          .map(p => p.toUpperCase().replace(/[\s-]/g, ''))
+          .find(p => /^[A-Z2-7]{16,64}=*$/.test(p));
+        if (cand) return cand.replace(/=+$/, '');
+      }
+      return s.toUpperCase().replace(/[\s-=]/g, '').replace(/[^A-Z2-7]/g, '');
+    }
+
+    function base32ToBytes(str) {
+      let bits = '';
+      for (let i = 0; i < str.length; i++) {
+        const v = B32.indexOf(str[i]);
+        if (v >= 0) bits += v.toString(2).padStart(5, '0');
+      }
+      const out = new Uint8Array(Math.floor(bits.length / 8));
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+      return out;
+    }
+
+    async function computeTotp(secret) {
+      if (!secret || secret.length < 8) return '';
+      const kb = base32ToBytes(secret);
+      if (!kb.length) return '';
+      const ctr = Math.floor(Date.now() / 1000 / 30);
+      const buf = new ArrayBuffer(8);
+      const dv = new DataView(buf);
+      dv.setUint32(0, Math.floor(ctr / 0x100000000));
+      dv.setUint32(4, ctr >>> 0);
+      const key = await crypto.subtle.importKey('raw', kb, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+      const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, buf));
+      const off = sig[sig.length - 1] & 0x0f;
+      const bin = ((sig[off] & 0x7f) << 24) | ((sig[off + 1] & 0xff) << 16) | ((sig[off + 2] & 0xff) << 8) | (sig[off + 3] & 0xff);
+      return String(bin % 1000000).padStart(6, '0');
+    }
+
+    async function tick() {
+      const rem = 30 - (Math.floor(Date.now() / 1000) % 30);
+      remEl.textContent = String(rem);
+      barEl.style.width = ((rem / 30) * 100).toFixed(1) + '%';
+      const secret = parseSecret(inp.value);
+      if (secret.length >= 8) {
+        const c = await computeTotp(secret).catch(() => '');
+        rawCode = c;
+        codeEl.textContent = c ? (c.slice(0, 3) + ' ' + c.slice(3)) : '--- ---';
+        hintEl.textContent = 'Parsed Base32 secret (' + secret.length + ' chars).';
+      } else {
+        rawCode = '';
+        codeEl.textContent = '--- ---';
+        hintEl.textContent = 'Supports Base32 secrets (spaces/dashes ignored), otpauth:// URIs, and delimited credential lines.';
+      }
+    }
+
+    inp.addEventListener('input', tick);
+    copyBtn.addEventListener('click', async () => {
+      if (!rawCode) return;
+      try { await navigator.clipboard.writeText(rawCode); } catch (_) {}
+      const orig = copyBtn.textContent;
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = orig; }, 1200);
+    });
+    tick();
+    setInterval(tick, 1000);
+  })();
+  </script>
+</body>
+</html>
